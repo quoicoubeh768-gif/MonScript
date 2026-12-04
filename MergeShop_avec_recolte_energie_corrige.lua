@@ -1,4 +1,3 @@
-```
 -- Merge Shop v0.2.5
 -- Build classic-20261005.6: v0.1.2 UI + Home profile card with avatar preview + draggable restore button + merge/Smart/Obby/Stats fixes (see VERIFICATION.txt)
 
@@ -4999,8 +4998,7 @@ function UI.buildHome()
             local function routeIsCurrent()
                 return energyRouteEnabled
                     and energyRouteGeneration == myGeneration
-                    and State.running and not State.closed
-                    and (not _G or _G.MergeShopRunId == RUN_ID)
+                    and runIsCurrent()
             end
 
             while routeIsCurrent() do
@@ -19831,4 +19829,3 @@ else
     -- still finds its external data ready without paying for the panel.
     ensureBootstrapPump()
 end
-```
