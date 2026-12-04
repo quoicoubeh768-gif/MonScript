@@ -676,6 +676,10 @@ local Settings = {
     orderStrategy = "Balanced",
     buildPriority = "Balanced",
     uiSize = 10,
+    energyTP = false,
+    energyTPWaitBefore = 5,   -- secondes avant d'appuyer sur E
+    energyTPWaitAfter = 5,    -- secondes apres E avant la position suivante
+    energyTPInterval = 5,     -- minutes de pause entre deux cycles
 }
 
 local State = {
@@ -1248,6 +1252,10 @@ function Stats.loadSettings()
     -- Preserve the existing build backend in its verified natural ordering.
     Settings.buildPriority = "Balanced"
     Settings.uiSize = math.clamp(tonumber(Settings.uiSize) or 10, 1, 20)
+    Settings.energyTP = Settings.energyTP == true
+    Settings.energyTPWaitBefore = math.clamp(math.floor(tonumber(Settings.energyTPWaitBefore) or 5), 1, 600)
+    Settings.energyTPWaitAfter = math.clamp(math.floor(tonumber(Settings.energyTPWaitAfter) or 5), 1, 600)
+    Settings.energyTPInterval = math.clamp(math.floor(tonumber(Settings.energyTPInterval) or 5), 1, 120)
     if type(Settings.recentServerIds) ~= "table" then
         Settings.recentServerIds = {}
     end
@@ -6436,6 +6444,37 @@ local function buildPages()
         Stats.saveSettings()
         UI.log("Auto Tip Jar " .. (v and "ON" or "OFF"))
     end)
+    UI.createToggle(auto, "Auto Teleport Energy", Settings.energyTP, function(v)
+        State.setEnergyTP(v)
+        Stats.saveSettings()
+        UI.log("Auto Teleport Energy " .. (v and "ON" or "OFF"))
+    end)
+    UI.createNumber(auto, "TP Wait Before E (s)", Settings.energyTPWaitBefore, 1, 600, function(v)
+        Settings.energyTPWaitBefore = v
+        Stats.saveSettings()
+    end)
+    UI.createNumber(auto, "TP Wait After E (s)", Settings.energyTPWaitAfter, 1, 600, function(v)
+        Settings.energyTPWaitAfter = v
+        Stats.saveSettings()
+    end)
+    UI.createNumber(auto, "TP Cycle Pause (min)", Settings.energyTPInterval, 1, 120, function(v)
+        Settings.energyTPInterval = v
+        Stats.saveSettings()
+    end)
+    local energyTPStatusRow = UI.rowBase(auto, "Content", 26)
+    UI.energyTPStatus = Instance.new("TextLabel")
+    UI.energyTPStatus.Size = UDim2.new(1, -16, 1, 0)
+    UI.energyTPStatus.Position = UDim2.new(0, 8, 0, 0)
+    UI.energyTPStatus.BackgroundTransparency = 1
+    UI.energyTPStatus.Text = Settings.energyTP and "Starting..." or "Off"
+    UI.energyTPStatus.Font = State.uiFont
+    UI.energyTPStatus.TextSize = State.uiFontSize
+    UI.energyTPStatus.TextColor3 = State.theme.textSub
+    UI.energyTPStatus.TextXAlignment = Enum.TextXAlignment.Left
+    UI.energyTPStatus.TextTruncate = Enum.TextTruncate.AtEnd
+    UI.energyTPStatus.Parent = energyTPStatusRow
+    UI.regTheme(UI.energyTPStatus, "sub")
+    UI.regFont(UI.energyTPStatus)
     UI.separator(auto)
     UI.sectionTitle(auto, "MERGE MODE")
     -- Preserve the balanced planner; Reward is no longer a selectable mode.
@@ -19405,6 +19444,110 @@ processSpinReward = function()
     return true
 end
 
+-- ============================ AUTO TELEPORT ENERGY ============================
+State.energyTPPositions = {
+    Vector3.new(-219.62, 3.86, -2.09),
+    Vector3.new(-109.45, 3.96, 217.53),
+    Vector3.new(90.76, 3.86, -185.91),
+    Vector3.new(-106.59, 19.96, -231.11),
+    Vector3.new(94.21, 19.86, 236.72),
+    Vector3.new(277.20, 19.96, 55.58),
+}
+State.energyTPToken = 0
+
+State.energyTPSetStatus = function(text)
+    if text == State.energyTPLastText then return end
+    State.energyTPLastText = text
+    if UI.energyTPStatus and UI.energyTPStatus.Parent then
+        UI.setVisualProperty(UI.energyTPStatus, "Text", text)
+    end
+end
+
+State.energyTPAlive = function(token)
+    return State.running and not State.closed and Settings.energyTP
+        and State.energyTPToken == token
+end
+
+-- Attend "seconds" secondes avec un compte a rebours ; false si le cycle est arrete.
+State.energyTPWait = function(token, seconds, label)
+    local endAt = os.clock() + seconds
+    while os.clock() < endAt do
+        if not State.energyTPAlive(token) then return false end
+        local left = math.ceil(endAt - os.clock())
+        State.energyTPSetStatus(string.format("%s (%d:%02d)", label, left // 60, left % 60))
+        task.wait(0.25)
+    end
+    return State.energyTPAlive(token)
+end
+
+State.energyTPPressE = function()
+    local root = getRoot()
+    if not root then return end
+    for _, prompt in ipairs(Services.Workspace:GetDescendants()) do
+        if prompt:IsA("ProximityPrompt") and prompt.Enabled then
+            local parent = prompt.Parent
+            local pos = parent and (parent:IsA("BasePart") and parent.Position
+                or (parent:IsA("Attachment") and parent.WorldPosition)) or nil
+            if pos and (pos - root.Position).Magnitude <= prompt.MaxActivationDistance + 5 then
+                if type(fireproximityprompt) == "function" then
+                    pcall(fireproximityprompt, prompt)
+                else
+                    task.spawn(function()
+                        pcall(function()
+                            prompt:InputHoldBegin()
+                            task.wait(math.max(prompt.HoldDuration, 0) + 0.1)
+                            prompt:InputHoldEnd()
+                        end)
+                    end)
+                end
+            end
+        end
+    end
+end
+
+State.runEnergyTP = function(token)
+    while State.energyTPAlive(token) do
+        local root = getRoot()
+        if not root then
+            task.wait(1)
+            continue
+        end
+        local startCFrame = root.CFrame
+
+        for i, pos in ipairs(State.energyTPPositions) do
+            if not State.energyTPAlive(token) then return end
+            local r = getRoot()
+            if r then
+                r.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+                r.AssemblyLinearVelocity = Vector3.zero
+            end
+            local tag = "TP " .. i .. "/" .. #State.energyTPPositions
+            if not State.energyTPWait(token, Settings.energyTPWaitBefore, tag .. " : E dans") then return end
+            State.energyTPPressE()
+            if not State.energyTPWait(token, Settings.energyTPWaitAfter, tag .. " : suite dans") then return end
+        end
+
+        -- Retour a la position de depart, puis pause avant le prochain cycle
+        local r = getRoot()
+        if r then
+            r.CFrame = startCFrame
+            r.AssemblyLinearVelocity = Vector3.zero
+        end
+        if not State.energyTPWait(token, Settings.energyTPInterval * 60, "Prochain cycle dans") then return end
+    end
+end
+
+State.setEnergyTP = function(enabled)
+    Settings.energyTP = enabled and true or false
+    State.energyTPToken = (State.energyTPToken or 0) + 1
+    if Settings.energyTP then
+        task.spawn(State.runEnergyTP, State.energyTPToken)
+    else
+        State.energyTPSetStatus("Off")
+    end
+end
+-- ==============================================================================
+
 startLoops = function()
     if State.closed or not State.running or not State.backendReady or State.loopsStarted
         or (_G and _G.MergeShopRunId ~= RUN_ID) then
@@ -19420,6 +19563,9 @@ startLoops = function()
         return State.perfCall(name, fn)
     end
     enqueueBootstrap("anti-afk", updateAntiAfk)
+    enqueueBootstrap("energy-tp", function()
+        if Settings.energyTP then State.setEnergyTP(true) end
+    end)
     enqueueBootstrap("live-stats", function()
         Stats.watchLeaderstats()
         Stats.requestRefresh("boot")
