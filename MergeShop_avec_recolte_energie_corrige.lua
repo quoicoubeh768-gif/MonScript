@@ -680,6 +680,7 @@ local Settings = {
     energyTPWaitBefore = 5,   -- secondes avant d'appuyer sur E
     energyTPWaitAfter = 5,    -- secondes apres E avant la position suivante
     energyTPInterval = 5,     -- minutes de pause entre deux cycles
+    energyTPSelected = { 1, 2, 3, 4, 5, 6 }, -- positions choisies
 }
 
 local State = {
@@ -1256,6 +1257,22 @@ function Stats.loadSettings()
     Settings.energyTPWaitBefore = math.clamp(math.floor(tonumber(Settings.energyTPWaitBefore) or 5), 1, 600)
     Settings.energyTPWaitAfter = math.clamp(math.floor(tonumber(Settings.energyTPWaitAfter) or 5), 1, 600)
     Settings.energyTPInterval = math.clamp(math.floor(tonumber(Settings.energyTPInterval) or 5), 1, 120)
+    do
+        local picked, seenPos = {}, {}
+        if type(Settings.energyTPSelected) == "table" then
+            for _, value in ipairs(Settings.energyTPSelected) do
+                local n = math.floor(tonumber(value) or 0)
+                if n >= 1 and n <= 6 and not seenPos[n] then
+                    seenPos[n] = true
+                    picked[#picked + 1] = n
+                end
+            end
+            table.sort(picked)
+        else
+            picked = { 1, 2, 3, 4, 5, 6 }
+        end
+        Settings.energyTPSelected = picked
+    end
     if type(Settings.recentServerIds) ~= "table" then
         Settings.recentServerIds = {}
     end
@@ -6355,6 +6372,210 @@ function UI.animateObbyModalOpen()
     end
 end
 
+-- Menu deroulant a choix multiple (meme style que UI.createDropdown).
+-- selected[i] = true/false ; onChange(selected) est appele a chaque clic.
+function UI.createMultiDropdown(parent, title, options, selected, onChange)
+    local touchLayout = Services.UserInputService.TouchEnabled
+    local headerHeight = touchLayout and 40 or 28
+    local optionHeight = touchLayout and 36 or 24
+    local listHeight = #options * (optionHeight + 3) + 8
+    local open = false
+
+    local row = UI.rowBase(parent, "Content", 28)
+    row.ClipsDescendants = true
+    row.ZIndex = 40
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0.48, -8, 0, headerHeight)
+    label.Position = UDim2.new(0, 8, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = title
+    label.Font = State.uiFont
+    label.TextSize = State.uiFontSize
+    label.TextColor3 = State.theme.text
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextTruncate = Enum.TextTruncate.AtEnd
+    label.ZIndex = 61
+    label.Parent = row
+    UI.regTheme(label, "text")
+    UI.regFont(label)
+
+    local trigger = Instance.new("TextButton")
+    trigger.Size = UDim2.new(0, 125, 0, headerHeight - 8)
+    trigger.Position = UDim2.new(1, -133, 0, 4)
+    trigger.BackgroundColor3 = State.theme.panelHover
+    trigger.BorderSizePixel = 0
+    trigger.Text = ""
+    trigger.AutoButtonColor = false
+    trigger.ZIndex = 62
+    trigger.Parent = row
+    UI.addCorner(trigger, UI.metrics.controlRadius)
+    local triggerStroke = UI.addStroke(trigger, UI.metrics.controlStroke, 1)
+    triggerStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    UI.regTheme(trigger, "hover", "Content")
+
+    local value = Instance.new("TextLabel")
+    value.Size = UDim2.new(1, -24, 1, 0)
+    value.Position = UDim2.new(0, 6, 0, 0)
+    value.BackgroundTransparency = 1
+    value.Text = ""
+    value.Font = State.uiFont
+    value.TextSize = State.uiFontSize
+    value.TextColor3 = State.theme.text
+    value.TextXAlignment = Enum.TextXAlignment.Left
+    value.TextTruncate = Enum.TextTruncate.AtEnd
+    value.ZIndex = 63
+    value.Parent = trigger
+    UI.regTheme(value, "text")
+    UI.regFont(value)
+
+    local arrow = UI.chevron(trigger, 63)
+    arrow.Position = UDim2.new(1, -9, 0.5, 0)
+
+    local function refreshSummary()
+        local picked = {}
+        for i = 1, #options do
+            if selected[i] then picked[#picked + 1] = i end
+        end
+        local text
+        if #picked == 0 then
+            text = "None"
+        elseif #picked == #options then
+            text = "All (" .. #options .. ")"
+        else
+            text = table.concat(picked, ", ")
+        end
+        value.Text = text
+    end
+
+    local list = Instance.new("Frame")
+    list.Size = UDim2.new(1, -12, 0, listHeight)
+    list.Position = UDim2.new(0, 6, 0, headerHeight + 2)
+    list.BackgroundColor3 = State.theme.panelInner
+    list.BackgroundTransparency = UI.areaTransparent("Content") and 0.06 or 0
+    list.BorderSizePixel = 0
+    list.ZIndex = 62
+    list.Parent = row
+    UI.addCorner(list, UI.metrics.controlRadius)
+    local listStroke = UI.addStroke(list, UI.metrics.menuStroke, UI.metrics.menuThickness)
+    listStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    UI.regTheme(list, "solidRow")
+    UI.addPadding(list, 4, 5, 4, 5)
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout.Padding = UDim.new(0, 3)
+    listLayout.Parent = list
+
+    for i, name in ipairs(options) do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(1, 0, 0, optionHeight)
+        btn.BackgroundColor3 = State.theme.panelHover
+        btn.BackgroundTransparency = 1
+        btn.BorderSizePixel = 0
+        btn.Text = ""
+        btn.AutoButtonColor = false
+        btn.LayoutOrder = i
+        btn.ZIndex = 63
+        btn.Parent = list
+        UI.addCorner(btn, 4)
+
+        local optLabel = Instance.new("TextLabel")
+        optLabel.Size = UDim2.new(1, -44, 1, 0)
+        optLabel.Position = UDim2.new(0, 6, 0, 0)
+        optLabel.BackgroundTransparency = 1
+        optLabel.Text = name
+        optLabel.Font = State.uiFont
+        optLabel.TextSize = State.uiFontSize
+        optLabel.TextColor3 = State.theme.text
+        optLabel.TextXAlignment = Enum.TextXAlignment.Left
+        optLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        optLabel.ZIndex = 64
+        optLabel.Parent = btn
+        UI.regTheme(optLabel, "text")
+        UI.regFont(optLabel)
+
+        local pill = Instance.new("Frame")
+        pill.Size = UDim2.new(0, 28, 0, 15)
+        pill.Position = UDim2.new(1, -34, 0.5, -7.5)
+        pill.BorderSizePixel = 0
+        pill.ZIndex = 64
+        pill.Parent = btn
+        UI.addCorner(pill, 8)
+
+        local knob = Instance.new("Frame")
+        knob.Size = UDim2.new(0, 11, 0, 11)
+        knob.BorderSizePixel = 0
+        knob.ZIndex = 65
+        knob.Parent = pill
+        UI.addCorner(knob, 6)
+
+        local function draw(animated)
+            local on = selected[i] == true
+            local pos = on and UDim2.new(1, -13, 0.5, -5.5) or UDim2.new(0, 2, 0.5, -5.5)
+            local pc = on and State.theme.accent or State.theme.panelHover
+            local kc = on and State.theme.accentText or State.theme.knob
+            if animated then
+                UI.tween(pill, 0.16, { BackgroundColor3 = pc })
+                UI.tween(knob, 0.16, { Position = pos, BackgroundColor3 = kc })
+            else
+                pill.BackgroundColor3 = pc
+                knob.BackgroundColor3 = kc
+                knob.Position = pos
+            end
+        end
+        UI.regTheme(pill, "togglePill", nil, function() return selected[i] == true end)
+        UI.regTheme(knob, "toggleKnob", nil, function() return selected[i] == true end)
+        draw(false)
+
+        btn.MouseEnter:Connect(function()
+            if State.dragActive then return end
+            UI.tween(btn, UI.metrics.hoverTime, { BackgroundTransparency = 0.5 })
+        end)
+        btn.MouseLeave:Connect(function()
+            if State.dragActive then return end
+            UI.tween(btn, UI.metrics.hoverTime, { BackgroundTransparency = 1 })
+        end)
+        btn.Activated:Connect(function()
+            if State.dragActive then return end
+            selected[i] = not (selected[i] == true)
+            draw(true)
+            refreshSummary()
+            if onChange then onChange(selected) end
+        end)
+    end
+    refreshSummary()
+
+    local api = { row = row, trigger = trigger }
+    function api.isOpen()
+        return open
+    end
+    function api.open()
+        if open then return end
+        if State.openDropdown and State.openDropdown ~= api and State.openDropdown.close then
+            State.openDropdown.close()
+        end
+        State.openDropdown = api
+        open = true
+        row.ZIndex = 60
+        UI.tween(row, 0.16, { Size = UDim2.new(1, 0, 0, headerHeight + 4 + listHeight) },
+            Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+        UI.tween(arrow, 0.14, { Rotation = 180 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+    end
+    function api.close()
+        if not open then return end
+        open = false
+        if State.openDropdown == api then State.openDropdown = nil end
+        row.ZIndex = 40
+        UI.tween(row, 0.14, { Size = UDim2.new(1, 0, 0, headerHeight) },
+            Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+        UI.tween(arrow, 0.12, { Rotation = 0 }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+    end
+    trigger.Activated:Connect(function()
+        if open then api.close() else api.open() end
+    end)
+    return row, api
+end
+
 local function buildPages()
     local auto = UI.pages.Auto
     UI.sectionTitle(auto, "AUTOMATION")
@@ -6449,6 +6670,19 @@ local function buildPages()
         Stats.saveSettings()
         UI.log("Auto Teleport Energy " .. (v and "ON" or "OFF"))
     end)
+    do
+        local posOptions, picked = {}, {}
+        for i = 1, 6 do posOptions[i] = "Position " .. i end
+        for _, n in ipairs(Settings.energyTPSelected or {}) do picked[n] = true end
+        UI.createMultiDropdown(auto, "TP Positions", posOptions, picked, function(sel)
+            local list = {}
+            for i = 1, 6 do
+                if sel[i] then list[#list + 1] = i end
+            end
+            Settings.energyTPSelected = list
+            Stats.saveSettings()
+        end)
+    end
     UI.createNumber(auto, "TP Wait Before E (s)", Settings.energyTPWaitBefore, 1, 600, function(v)
         Settings.energyTPWaitBefore = v
         Stats.saveSettings()
@@ -19514,14 +19748,25 @@ State.runEnergyTP = function(token)
         end
         local startCFrame = root.CFrame
 
-        for i, pos in ipairs(State.energyTPPositions) do
+        local plan = {}
+        for _, index in ipairs(Settings.energyTPSelected or {}) do
+            if State.energyTPPositions[index] then plan[#plan + 1] = index end
+        end
+        if #plan == 0 then
+            State.energyTPSetStatus("Choisis au moins une position")
+            task.wait(1)
+            continue
+        end
+
+        for step, index in ipairs(plan) do
+            local pos = State.energyTPPositions[index]
             if not State.energyTPAlive(token) then return end
             local r = getRoot()
             if r then
                 r.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
                 r.AssemblyLinearVelocity = Vector3.zero
             end
-            local tag = "TP " .. i .. "/" .. #State.energyTPPositions
+            local tag = "Position " .. index .. " (" .. step .. "/" .. #plan .. ")"
             if not State.energyTPWait(token, Settings.energyTPWaitBefore, tag .. " : E dans") then return end
             State.energyTPPressE()
             if not State.energyTPWait(token, Settings.energyTPWaitAfter, tag .. " : suite dans") then return end
