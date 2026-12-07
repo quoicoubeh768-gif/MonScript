@@ -1026,7 +1026,21 @@ State.sharedMergeInterval = function(speed)
     -- One user curve for both grids. Per-remote server limiters remain minimum
     -- safety floors; they do not create a second user-visible speed curve.
     -- v0.2: faster at every step (speed 10: 0.14 s -> 0.09 s per action).
+    speed = tonumber(speed) or 5
+    if speed > 10 then
+        -- TURBO (11-20) : de 0.09 s a 0.016 s (un passage par frame)
+        local alpha = math.clamp((speed - 10) / 10, 0, 1)
+        return 0.09 - (0.09 - 0.016) * alpha
+    end
     return speedInterval(speed, 0.55, 0.09)
+end
+
+-- TURBO : nombre de fusions envoyees dans un meme passage (1 jusqu'a la vitesse 10).
+-- Vitesse 11 -> 2 fusions, 15 -> 6, 20 -> 11.
+State.mergeBurstSize = function()
+    local speed = tonumber(Settings.mergeSpeed) or 5
+    if speed <= 10 then return 1 end
+    return math.clamp(math.floor(speed - 9), 1, 11)
 end
 
 State.effectiveEventInboxSpeed = function()
@@ -1242,7 +1256,7 @@ function Stats.loadSettings()
     end
     Settings.playerFilter = nil
     Settings.customMaxPlayers = math.clamp(tonumber(Settings.customMaxPlayers) or 6, 1, 6)
-    Settings.mergeSpeed = math.clamp(tonumber(Settings.mergeSpeed) or 5, 1, 10)
+    Settings.mergeSpeed = math.clamp(tonumber(Settings.mergeSpeed) or 5, 1, 20)
     Settings.orderSpeed = math.clamp(tonumber(Settings.orderSpeed) or 5, 1, 10)
     Settings.orderFocus = math.clamp(math.floor(tonumber(Settings.orderFocus) or 2), 1, 4)
     -- Only Normal/Smart remain. Old Reward saves migrate to Smart.
@@ -6740,7 +6754,7 @@ local function buildPages()
             UI.log("Order Focus: " .. value)
         end
     )
-    UI.createNumber(auto, "Merge Speed", Settings.mergeSpeed or 5, 1, 10, function(v)
+    UI.createNumber(auto, "Merge Speed (11+ Turbo)", Settings.mergeSpeed or 5, 1, 20, function(v)
         Settings.mergeSpeed = v
         Stats.saveSettings()
     end)
@@ -11129,9 +11143,10 @@ local function gridPressureCanSend(source, maxPerWindow, windowSeconds, commit)
         State.gridRemoteWindowCount = 0
     end
     local busy = performanceBusy()
-    local cap = maxPerWindow or 5
-    if busy then cap = math.min(cap, 3) end
-    local globalCap = busy and 5 or 8
+    local burst = (key == "main") and State.mergeBurstSize() or 1
+    local cap = (maxPerWindow or 5) * burst
+    if busy then cap = math.min(cap, 3 * burst) end
+    local globalCap = (busy and 5 or 8) * burst
     if rec.count >= cap then
         return false, math.max(0, (rec.at + win) - now)
     end
@@ -11156,7 +11171,7 @@ local function gridFrameAcquire(owner)
         Perf.gridWorkOwner = nil
         Perf.gridWorkCpu = 0
     end
-    if Perf.gridWorkOwner ~= nil or (Perf.gridWorkCpu or 0) >= GRID_FRAME_CPU_BUDGET then
+    if Perf.gridWorkOwner ~= nil or (Perf.gridWorkCpu or 0) >= (State.mergeBurstSize() > 1 and GRID_FRAME_CPU_BUDGET * 2 or GRID_FRAME_CPU_BUDGET) then
         return nil
     end
     Perf.gridWorkOwner = owner
@@ -11174,8 +11189,12 @@ local function gridRemoteFrameAvailable(owner)
     if Perf.gridRemoteFrame ~= frame then
         Perf.gridRemoteFrame = frame
         Perf.gridRemoteOwner = nil
+        Perf.gridRemoteCount = 0
     end
-    return Perf.gridRemoteOwner == nil
+    if Perf.gridRemoteOwner == nil then return true end
+    -- TURBO : la grille principale peut envoyer plusieurs fusions dans la meme frame
+    return owner == "main" and Perf.gridRemoteOwner == "main"
+        and (Perf.gridRemoteCount or 0) < State.mergeBurstSize()
 end
 
 local function gridRemoteFrameCommit(owner)
@@ -11183,8 +11202,10 @@ local function gridRemoteFrameCommit(owner)
     if Perf.gridRemoteFrame ~= frame then
         Perf.gridRemoteFrame = frame
         Perf.gridRemoteOwner = nil
+        Perf.gridRemoteCount = 0
     end
     if Perf.gridRemoteOwner == nil then Perf.gridRemoteOwner = owner end
+    Perf.gridRemoteCount = (Perf.gridRemoteCount or 0) + 1
 end
 
 -- Skip an identical grid action repeated within 0.25s (anti-hammer). `store` is a
@@ -11780,7 +11801,12 @@ local function processGrid()
             State.gridLastSendAt = tick()
             -- The frame commit makes every later send in this processGrid call
             -- ineligible; stop walking candidate lists after the real Remote.
-            budget = 0
+            -- TURBO : pour les fusions, on continue tant que la salve n'est pas finie.
+            if action == "Merge" and (Perf.gridRemoteCount or 0) < State.mergeBurstSize() then
+                budget = 1
+            else
+                budget = 0
+            end
 
             -- Aggregated telemetry only (no per-remote log lines).
             if action == "Merge" then
